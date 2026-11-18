@@ -102,8 +102,13 @@ export function useMediaActions(source: MediaActionSource) {
     if (!url) throw new Error(m(msg("The environment returned an invalid media URL.")));
     return url;
   };
+  // The URL on screen already loaded, so it backs up the fresh one if that cannot be reached.
+  const actionSources = async () => {
+    const url = await actionUrl();
+    return source.src ? [url, source.src] : [url];
+  };
   const save = async () => {
-    await downloadMedia(await actionUrl(), mediaFileName(source));
+    await downloadMedia(await actionSources(), mediaFileName(source));
   };
   const copyImage = async () => {
     assertCanReadMedia();
@@ -121,11 +126,11 @@ export function useMediaActions(source: MediaActionSource) {
     // Start the clipboard write in the user gesture; fetching/decoding may finish later.
     const png = source.copyImageSrc
       ? readMediaPng(source.copyImageSrc)
-      : actionUrl().then(readMediaPng);
+      : actionSources().then(readMediaPng);
     await focusedClipboard().write([new ClipboardItem({ "image/png": png })]);
   };
   const readAttachmentFile = async () => {
-    const blob = await readMediaBlob(await actionUrl());
+    const blob = await readMediaBlob(await actionSources());
     const reportedType = blob.type.split(";", 1)[0]?.trim() ?? "";
     const sniffedType =
       source.kind === "image" && (!reportedType || GENERIC_MIME_TYPES.has(reportedType))

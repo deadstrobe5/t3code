@@ -1,4 +1,9 @@
-import { EnvironmentId, ThreadId, type AuthSessionState } from "@t3tools/contracts";
+import {
+  AuthFilesystemReadScope,
+  EnvironmentId,
+  ThreadId,
+  type AuthSessionState,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { createElement, isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -69,6 +74,10 @@ const threadId = ThreadId.make("media-thread");
 const denied: Pick<AuthSessionState, "authenticated" | "scopes"> = {
   authenticated: true,
   scopes: [],
+};
+const granted: Pick<AuthSessionState, "authenticated" | "scopes"> = {
+  authenticated: true,
+  scopes: [AuthFilesystemReadScope],
 };
 
 function hostSource(_tag: "workspace-file" | "media-file" = "media-file"): MediaActionSource {
@@ -179,3 +188,15 @@ it.each(["workspace-file"] as const)(
     expect(state.clipboard).not.toHaveBeenCalled();
   },
 );
+
+it("offers the URL already on screen after the freshly minted one", async () => {
+  state.sessions.set(environmentId, granted);
+  const source = { ...hostSource(), src: "http://tailnet.test/api/assets/old/image.png" };
+
+  await useMediaActions(source).copyImage();
+  await useMediaActions(source).save();
+
+  const sources = ["https://host.test/api/assets/image.png", source.src];
+  expect(state.png).toHaveBeenCalledWith(sources);
+  expect(state.download).toHaveBeenCalledWith(sources, "image.png");
+});

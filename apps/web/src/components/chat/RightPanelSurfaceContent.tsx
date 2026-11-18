@@ -38,6 +38,7 @@ import {
   loadPullRequestDetailPanel,
   loadThreadPullRequestsPanel,
 } from "./rightPanelSurfacePreload";
+import { MedulaWorkers } from "~/medula/MedulaWorkers";
 
 const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
@@ -291,6 +292,8 @@ export function RightPanelSurfaceContent(props: {
           onClose={() => onCloseSurface(surface)}
         />
       );
+    case "operarios":
+      return <MedulaWorkers visible={visible} />;
     case "device":
       return (
         <Suspense fallback={null}>
