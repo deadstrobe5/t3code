@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { readMediaBlob, readMediaPng } from "./mediaContent";
 
@@ -41,4 +41,41 @@ it("decodes data URL escapes as raw bytes and keeps malformed ones literal", asy
   expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([
     0x89, 0x61, 0x25, 0x32, 0x25, 0x7a, 0x7a, 0xc3, 0xa9, 0x25, 0x34, 0x41,
   ]);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("falls back to the next source when a fetch gets no response", async () => {
+  const png = new Blob(["png"], { type: "image/png" });
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(new Response(png));
+  vi.stubGlobal("fetch", fetch);
+
+  const blob = await readMediaPng(["http://unreachable.test/a.png", "http://shown.test/a.png"]);
+
+  expect(blob.type).toBe("image/png");
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "http://unreachable.test/a.png",
+    "http://shown.test/a.png",
+  ]);
+});
+
+it("does not retry past an HTTP error", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response("gone", { status: 404 }));
+  vi.stubGlobal("fetch", fetch);
+
+  await expect(readMediaPng(["http://a.test/x.png", "http://b.test/x.png"])).rejects.toThrow(
+    "HTTP 404",
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("reports the network failure when no source answers", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+
+  await expect(readMediaPng(["http://a.test/x.png", "http://a.test/x.png"])).rejects.toThrow(
+    "could not be fetched",
+  );
 });

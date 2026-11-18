@@ -9,6 +9,8 @@ export function limitRecoveryCommand(
   autoResume: boolean,
   nowMs: number,
   snooze = false,
+  /** Medula: resume at `dueMs` instead of the reset, with this text. */
+  medula?: { readonly dueMs?: number; readonly text?: string },
 ): OrchestrationV2Command | null {
   if (
     thread.status !== "failed" ||
@@ -46,7 +48,7 @@ export function limitRecoveryCommand(
   }
   if (
     !recovery.autoResume ||
-    resetMs > nowMs ||
+    (medula?.dueMs ?? resetMs) > nowMs ||
     (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
   )
     return null;
@@ -60,7 +62,7 @@ export function limitRecoveryCommand(
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),
-    text: "Continue where you left off.",
+    text: medula?.text ?? "Continue where you left off.",
     attachments: [],
     dispatchMode: { type: "start_immediately" },
     createdBy: "agent",

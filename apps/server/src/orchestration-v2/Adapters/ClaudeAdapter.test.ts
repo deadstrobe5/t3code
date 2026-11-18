@@ -23,7 +23,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
   type ChatAttachment,
@@ -44,6 +44,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  type ProviderApprovalDecision,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1549,6 +1550,123 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       yield* Scope.close(scope, Exit.void);
       assert.isTrue(closed);
     }),
+  );
+});
+
+// Built outside Effect code: the approval wait only needs a signal that never aborts.
+const neverAbortedSignal = new AbortController().signal;
+
+/** Points the medula approval ceiling at a short timeout and a test notifier; returns the undo. */
+function setMedulaApprovalEnv(notifier: string): () => void {
+  const previous = {
+    T3CODE_MEDULA_APROVACAO_TETO_S: process.env.T3CODE_MEDULA_APROVACAO_TETO_S,
+    T3CODE_MEDULA_APROVACAO_AVISO: process.env.T3CODE_MEDULA_APROVACAO_AVISO,
+  };
+  process.env.T3CODE_MEDULA_APROVACAO_TETO_S = "0.05";
+  process.env.T3CODE_MEDULA_APROVACAO_AVISO = notifier;
+  return () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}
+
+describe("ClaudeAdapter approval ceiling (medula)", () => {
+  it.effect("declines an unanswered approval when the ceiling passes", () =>
+    Effect.gen(function* () {
+      const decision = yield* Deferred.make<{
+        decision: ProviderApprovalDecision;
+        feedback?: string;
+      }>();
+      const waiting = yield* ClaudeAdapter.awaitClaudeApprovalDecision(
+        decision,
+        neverAbortedSignal,
+        180_000,
+      ).pipe(Effect.forkChild);
+
+      yield* TestClock.adjust("179 seconds");
+      assert.isUndefined(waiting.pollUnsafe(), "declined before the ceiling");
+      yield* TestClock.adjust("1 second");
+      assert.isDefined(waiting.pollUnsafe(), "still waiting after the ceiling");
+      const result = yield* Fiber.join(waiting);
+
+      assert.equal(result.decision, "decline");
+      assert.isTrue(result.expired);
+      assert.include(result.feedback ?? "", "aprovação expirou sem resposta ao fim de 3 min");
+      assert.include(result.feedback ?? "", "git -C");
+    }),
+  );
+
+  it.effect("keeps the user's answer when it arrives before the ceiling", () =>
+    Effect.gen(function* () {
+      const decision = yield* Deferred.make<{
+        decision: ProviderApprovalDecision;
+        feedback?: string;
+      }>();
+      const waiting = yield* ClaudeAdapter.awaitClaudeApprovalDecision(
+        decision,
+        neverAbortedSignal,
+        180_000,
+      ).pipe(Effect.forkChild);
+
+      yield* TestClock.adjust("60 seconds");
+      yield* Deferred.succeed(decision, { decision: "accept" });
+      const result = yield* Fiber.join(waiting);
+      yield* TestClock.adjust("10 minutes");
+
+      assert.deepEqual(result, { decision: "accept" });
+    }),
+  );
+
+  it.live("denies the tool, expires the request and pushes a notice", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const tempDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-approval-ceiling-",
+      });
+      const pushedFile = NodePath.join(tempDir, "pushed.txt");
+      const notifier = NodePath.join(tempDir, "push.sh");
+      NodeFS.writeFileSync(notifier, `#!/bin/sh\nprintf '%s|%s' "$1" "$2" > '${pushedFile}'\n`);
+      NodeFS.chmodSync(notifier, 0o755);
+      yield* Effect.acquireRelease(
+        Effect.sync(() => setMedulaApprovalEnv(notifier)),
+        (restore) => Effect.sync(restore),
+      );
+      const h = yield* makeClaudeHarness({
+        threadId: ThreadId.make("thread-claude-approval-ceiling"),
+        runtimePolicy: { runtimeMode: "auto-accept-edits" },
+      });
+      yield* h.startTurn("Clean up.");
+
+      const expiredEvent = yield* h.harness
+        .awaitEventOf(
+          "runtime_request.updated",
+          (event) => event.runtimeRequest.status === "expired",
+        )
+        .pipe(Effect.forkScoped);
+      const result = yield* h.claude
+        .requestToolPermission({
+          toolName: "Bash",
+          toolInput: { command: "rm -rf /tmp/x" },
+          toolUseID: "tool-bash-approval-ceiling",
+          requestId: "request-bash-approval-ceiling",
+        })
+        .pipe(Effect.timeout("5 seconds"));
+
+      assert.equal(result?.behavior, "deny");
+      if (result?.behavior !== "deny") return;
+      assert.include(result.message, "aprovação expirou sem resposta");
+      assert.notEqual(result.interrupt, true);
+      yield* Fiber.join(expiredEvent).pipe(Effect.timeout("5 seconds"));
+      yield* Effect.promise(() =>
+        expect
+          .poll(() =>
+            NodeFS.existsSync(pushedFile) ? NodeFS.readFileSync(pushedFile, "utf8") : null,
+          )
+          .toBe(`T3: aprovação expirou|${h.threadId} Bash: rm -rf /tmp/x`),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });
 
