@@ -1,5 +1,4 @@
-import { SquareArrowOutUpRight } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, type SVGProps } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -13,6 +12,18 @@ import {
   passThreadToTkCode,
   useTkCodeStore,
 } from "./tkcodePass";
+
+/** The "TK" mark of TK Code (Montserrat 800 as paths), drawn in the current text colour. */
+function TkMark(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg {...props} viewBox="21.565 30.6 84.87 43.4" xmlns="http://www.w3.org/2000/svg">
+      <path
+        d="M34.871 74V40.33H21.565V30.6H60.462V40.33H47.156V74ZM74.014 64.373 73.342 50.624 91.981 30.6H105.471L86.927 50.774L80.094 57.869ZM63.048 74V30.6H75.162V74ZM92.184 74 78.026 56.097 86.031 47.535 106.435 74Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
 
 /** Header button that copies the open chat to TK Code; only for this machine's own threads. */
 export function TkCodePassButton() {
@@ -55,7 +66,7 @@ export function TkCodePassControl({ threadId }: { readonly threadId: string }) {
         {passing ? (
           <Spinner className="size-4" aria-hidden="true" />
         ) : (
-          <SquareArrowOutUpRight className="size-4" />
+          <TkMark className="h-[11px] w-auto" aria-hidden="true" />
         )}
       </TooltipTrigger>
       <TooltipPopup side="bottom">{TKCODE_PASS_LABEL}</TooltipPopup>
