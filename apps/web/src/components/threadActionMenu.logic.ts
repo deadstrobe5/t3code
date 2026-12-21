@@ -3,6 +3,7 @@ import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled"
 import { mSource, msg } from "gt-react";
 
 import type { MessageResolver } from "../i18n/messages";
+import { tkCodePassMenuItems } from "../medula/tkcodePassMenu";
 
 export type ThreadActionMenuId =
   | "find"
@@ -29,6 +30,7 @@ export type ThreadActionMenuId =
   | "share-guest"
   | "move-workspace"
   | "continue-elsewhere"
+  | "pass-tkcode"
   | "copy"
   | "copy-path"
   | "copy-branch"
@@ -137,6 +139,7 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
+  readonly canPassToTkCode?: boolean;
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
@@ -458,6 +461,7 @@ export function buildSidebarThreadMenuItems(
           },
         ]
       : []),
+    ...tkCodePassMenuItems<ThreadActionMenuId>(state.canPassToTkCode),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest…")) }]
       : []),
@@ -649,6 +653,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...tkCodePassMenuItems<ThreadActionMenuId>(state.canPassToTkCode, "square-arrow-out-up-right"),
     ...(state.canTurnIntoProject
       ? [
           {

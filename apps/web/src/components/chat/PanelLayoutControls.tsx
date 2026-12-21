@@ -13,6 +13,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
 import { MedulaLinkButton } from "~/medula/MedulaLinkButton";
+import { TkCodePassButton } from "~/medula/TkCodePassButton";
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
@@ -104,6 +105,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       data-panel-layout-controls
     >
       {showRightPanelControl && showMedulaLink ? <MedulaLinkButton /> : null}
+      {showRightPanelControl && showMedulaLink ? <TkCodePassButton /> : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger

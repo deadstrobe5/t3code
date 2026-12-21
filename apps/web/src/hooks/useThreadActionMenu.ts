@@ -67,6 +67,7 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+import { canPassToTkCode, passThreadToTkCode } from "../medula/tkcodePass";
 
 function failureToast(title: string, error: unknown, m: M) {
   toastManager.add(
@@ -177,6 +178,7 @@ export function useThreadActionMenu(input: {
           readCanMoveThreadWorkspace(threadRef.environmentId),
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+        canPassToTkCode: canPassToTkCode(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
@@ -341,6 +343,9 @@ export function useThreadActionMenu(input: {
           return;
         case "continue-elsewhere":
           openThreadHandoffDialog(threadRef);
+          return;
+        case "pass-tkcode":
+          void passThreadToTkCode(threadRef.threadId);
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);
