@@ -66,7 +66,7 @@ export function TkCodePassControl({ threadId }: { readonly threadId: string }) {
         {passing ? (
           <Spinner className="size-4" aria-hidden="true" />
         ) : (
-          <TkMark className="h-[11px] w-auto" aria-hidden="true" />
+          <TkMark style={{ height: 11, width: "auto" }} aria-hidden="true" />
         )}
       </TooltipTrigger>
       <TooltipPopup side="bottom">{TKCODE_PASS_LABEL}</TooltipPopup>
