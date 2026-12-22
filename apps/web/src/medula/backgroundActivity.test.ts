@@ -32,6 +32,22 @@ function subagent(overrides: Record<string, unknown>) {
   } as never;
 }
 
+/** The turn item a provider-native subagent leaves on its parent, as stored in statev2. */
+function nativeSubagentItem(nativeId: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id: `item:${nativeId}`,
+    type: "subagent",
+    status: "running",
+    title: "Explora o servidor",
+    runId: "run:1",
+    origin: "provider_native",
+    nativeItemRef: { nativeId },
+    childThreadId: null,
+    startedAt: ago(4),
+    ...overrides,
+  } as never;
+}
+
 function input(overrides: Partial<BackgroundActivityInput>): BackgroundActivityInput {
   return {
     activeProviderThreadId: "pt-1",
@@ -45,7 +61,10 @@ function input(overrides: Partial<BackgroundActivityInput>): BackgroundActivityI
 
 describe("deriveBackgroundActivity", () => {
   it("lists a running subagent with model, age and last step", () => {
-    const [item] = deriveBackgroundActivity(input({ subagents: [subagent({})] }), NOW);
+    const [item] = deriveBackgroundActivity(
+      input({ subagents: [subagent({})], turnItems: [nativeSubagentItem("a1")] }),
+      NOW,
+    );
     expect(item).toMatchObject({
       kind: "subagent",
       label: "Explora o servidor",
@@ -200,11 +219,153 @@ describe("deriveBackgroundActivity", () => {
           subagent({ id: "done", status: "completed", completedAt: ago(1) }),
           subagent({ id: "live" }),
         ],
+        turnItems: [nativeSubagentItem("a1")],
       }),
       NOW,
     );
-    expect(items.map((item) => item.id)).toEqual(["subagent:live", "subagent:done"]);
+    expect(items.map((item) => item.id)).toEqual(["subagent:a1", "subagent:done"]);
     expect(countLive(items)).toBe(1);
+  });
+});
+
+// The «Farm» thread of 2026-12-22 in statev2, trimmed: two delegate_task children running while
+// the parent waits, one of them resumed by a follow-up (two records, one child thread).
+describe("deriveBackgroundActivity with delegated tasks", () => {
+  const delegated = (suffix: string) => ({
+    subagentId: `node:delegated-task:command%3Amcp%3Adelegate-task%3A${suffix}`,
+    childThreadId: `thread:delegated-task:command%3Amcp%3Adelegate-task%3A${suffix}`,
+  });
+  const coords = delegated("1b4f");
+  const mac = delegated("95e7");
+  const macFollowUpId = "node:delegated-task:command%3Amcp%3Athread-send%3A4212";
+  const record = (id: string, childThreadId: string, overrides: Record<string, unknown>) =>
+    ({
+      id,
+      title: null,
+      prompt: "",
+      model: null,
+      status: "running",
+      result: null,
+      startedAt: ago(30),
+      completedAt: null,
+      updatedAt: ago(0),
+      childThreadId,
+      nativeTaskRef: null,
+      ...overrides,
+    }) as never;
+  const delegateItem = (
+    subagentId: string,
+    childThreadId: string,
+    runId: string,
+    overrides: Record<string, unknown>,
+  ) =>
+    ({
+      id: `${subagentId}:item`,
+      type: "subagent",
+      status: "running",
+      runId,
+      origin: "app_owned",
+      subagentId,
+      childThreadId,
+      nativeItemRef: null,
+      startedAt: ago(30),
+      ...overrides,
+    }) as never;
+  const farm = (parentRun: "completed" | "running"): BackgroundActivityInput => ({
+    activeProviderThreadId: "provider-thread:parent",
+    runs: [
+      { id: "run:168", ordinal: 168, status: "completed" },
+      { id: "run:170", ordinal: 170, status: "completed" },
+      { id: "run:173", ordinal: 173, status: "completed" },
+      { id: "run:175", ordinal: 175, status: parentRun },
+    ],
+    subagents: [
+      record(mac.subagentId, mac.childThreadId, {
+        title: "Mac: passar tudo para Apple Silicon",
+        status: "interrupted",
+        startedAt: ago(9),
+        completedAt: ago(7),
+      }),
+      record(macFollowUpId, mac.childThreadId, {
+        title: "Mac: passar tudo para Apple Silicon",
+        startedAt: ago(6),
+      }),
+      record(coords.subagentId, coords.childThreadId, {
+        title: "Coordenadas no nome da aldeia: corrigir em todo o lado",
+        startedAt: ago(5),
+      }),
+    ],
+    providerThreads: [{ id: "provider-thread:parent", pendingBackgroundTasks: [] }],
+    turnItems: [
+      delegateItem(mac.subagentId, mac.childThreadId, "run:168", { status: "interrupted" }),
+      delegateItem(macFollowUpId, mac.childThreadId, "run:170", {}),
+      delegateItem(coords.subagentId, coords.childThreadId, "run:173", {}),
+    ],
+    messages: [],
+  });
+
+  it.each(["completed", "running"] as const)(
+    "lists each running child once, parent run %s",
+    (parentRun) => {
+      const live = deriveBackgroundActivity(farm(parentRun), NOW).filter(
+        (item) => item.kind === "subagent",
+      );
+      expect(
+        live.map((item) => ({
+          label: item.label,
+          state: item.state,
+          childThreadId: item.childThreadId,
+          age: NOW - item.startedAt!,
+        })),
+      ).toEqual([
+        {
+          label: "Coordenadas no nome da aldeia: corrigir em todo o lado",
+          state: "running",
+          childThreadId: coords.childThreadId,
+          age: 5 * 60_000,
+        },
+        {
+          label: "Mac: passar tudo para Apple Silicon",
+          state: "running",
+          childThreadId: mac.childThreadId,
+          age: 6 * 60_000,
+        },
+      ]);
+      expect(countLive(live)).toBe(2);
+    },
+  );
+
+  it("lists a native subagent the provider roster still runs once", () => {
+    const items = deriveBackgroundActivity(
+      input({
+        runs: [{ id: "run:1", ordinal: 1, status: "completed" }],
+        providerThreads: [
+          {
+            id: "pt-1",
+            pendingBackgroundTasks: [{ taskId: "a1", kind: "subagent", description: "Explora" }],
+          },
+        ],
+        subagents: [subagent({})],
+        turnItems: [nativeSubagentItem("a1")],
+      }),
+      NOW,
+    );
+    expect(items.map((item) => [item.id, item.state])).toEqual([["subagent:a1", "running"]]);
+  });
+
+  it("lists nothing once every child finished long ago", () => {
+    const quiet = farm("completed");
+    const items = deriveBackgroundActivity(
+      {
+        ...quiet,
+        subagents: [],
+        turnItems: quiet.turnItems.map(
+          (item) => ({ ...(item as object), status: "completed" }) as never,
+        ),
+      },
+      NOW,
+    );
+    expect(items).toEqual([]);
   });
 });
 

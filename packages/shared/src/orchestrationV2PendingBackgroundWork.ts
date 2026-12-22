@@ -161,7 +161,7 @@ type PendingBackgroundWorkProviderThread = Pick<
   "id" | "pendingBackgroundTasks"
 > & { readonly providerInstanceId?: OrchestrationV2ProviderThread["providerInstanceId"] };
 
-type PendingBackgroundWorkTurnItem = {
+export type PendingBackgroundWorkTurnItem = {
   readonly id: OrchestrationV2TurnItem["id"] | string;
   readonly type: OrchestrationV2TurnItem["type"];
   readonly status: OrchestrationV2TurnItem["status"];
@@ -367,19 +367,43 @@ export function derivePendingBackgroundWork(input: {
 }
 
 /** Active subagents currently running on a thread, whether or not the parent run is still active. */
-export function deriveRunningSubagentCount(input: {
+export function deriveRunningSubagentCount(
+  input: RunningSubagentsInput<PendingBackgroundWorkTurnItem>,
+): number {
+  return deriveRunningSubagents(input).length;
+}
+
+interface RunningSubagentsInput<Item extends PendingBackgroundWorkTurnItem> {
   readonly latestRun?: PendingBackgroundWorkRun | null | undefined;
   readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
-  readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
+  readonly turnItems: ReadonlyArray<Item>;
   readonly activeProviderThreadId?: string | null;
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
-}): number {
+}
+
+export interface RunningSubagent<Item extends PendingBackgroundWorkTurnItem> {
+  readonly taskId: string;
+  /** The child thread, here or `environmentId:threadId` on a linked environment; one per agent. */
+  readonly childKey: string | null;
+  /** The provider roster entry, when the provider still lists the task. */
+  readonly task: PendingBackgroundWorkTask | null;
+  /** The active turn item, when the loaded items hold it. */
+  readonly item: Item | null;
+}
+
+/** The agents `deriveRunningSubagentCount` counts, one per child thread, for views that list them. */
+export function deriveRunningSubagents<Item extends PendingBackgroundWorkTurnItem>(
+  input: RunningSubagentsInput<Item>,
+): ReadonlyArray<RunningSubagent<Item>> {
   if (input.latestRun?.status === "rolled_back") {
-    return 0;
+    return [];
   }
 
-  const byTaskId = new Map<string, string | null>();
+  const byTaskId = new Map<
+    string,
+    { childKey: string | null; task: PendingBackgroundWorkTask | null; item: Item | null }
+  >();
   const providerThreads =
     input.activeProviderThreadId === undefined || input.activeProviderThreadId === null
       ? input.providerThreads
@@ -392,9 +416,9 @@ export function deriveRunningSubagentCount(input: {
       }
       const existing = byTaskId.get(task.taskId);
       if (existing === undefined) {
-        byTaskId.set(task.taskId, task.childThreadId ?? null);
-      } else if (existing === null && task.childThreadId != null) {
-        byTaskId.set(task.taskId, task.childThreadId);
+        byTaskId.set(task.taskId, { childKey: task.childThreadId ?? null, task, item: null });
+      } else if (existing.childKey === null && task.childThreadId != null) {
+        existing.childKey = task.childThreadId;
       }
     }
   }
@@ -406,21 +430,24 @@ export function deriveRunningSubagentCount(input: {
     const taskId = nativeTaskIdFromTurnItem(item);
     const existing = byTaskId.get(taskId);
     const childKey = subagentChildKey(item);
-    if (existing === undefined || (existing === null && childKey !== null)) {
-      byTaskId.set(taskId, childKey);
+    if (existing === undefined) {
+      byTaskId.set(taskId, { childKey, task: null, item });
+      continue;
     }
+    existing.item ??= item;
+    if (existing.childKey === null && childKey !== null) existing.childKey = childKey;
   }
 
   const childKeys = new Set<string>();
-  let count = 0;
-  for (const childKey of byTaskId.values()) {
-    if (childKey !== null) {
-      if (childKeys.has(childKey)) continue;
-      childKeys.add(childKey);
+  const agents: Array<RunningSubagent<Item>> = [];
+  for (const [taskId, agent] of byTaskId) {
+    if (agent.childKey !== null) {
+      if (childKeys.has(agent.childKey)) continue;
+      childKeys.add(agent.childKey);
     }
-    count += 1;
+    agents.push({ taskId, ...agent });
   }
-  return count;
+  return agents;
 }
 
 export function pullRequestWatchTaskId(

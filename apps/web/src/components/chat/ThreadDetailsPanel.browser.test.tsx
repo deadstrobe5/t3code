@@ -14,7 +14,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const decodeIssueLink = Schema.decodeUnknownSync(ThreadIssueLink);
@@ -30,7 +30,21 @@ const state = vi.hoisted(() => ({
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
+  projection: null as unknown,
+  /** The clock the subagent rows read, so their ages are fixed. */
+  nowMs: null as number | null,
 }));
+
+vi.mock(import("~/hooks/useNowSecond"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useNowSecond: () => {
+      const now = actual.useNowSecond();
+      return state.nowMs ?? now;
+    },
+  };
+});
 
 // The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
 const t3File = vi.hoisted(() => ({
@@ -101,6 +115,8 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
           }) as never,
     useProjects: (() => []) as never,
     useQuietThreadShell: threadShell as never,
+    useThreadProjection: ((ref: unknown) =>
+      ref === null || state.projection === null ? null : { projection: state.projection }) as never,
     readThreadShell: threadShell as never,
     useThreadIssueLinks: (() => state.issues) as never,
     useServerConfigs: (() =>
@@ -214,7 +230,9 @@ function setup(input: {
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   workingTree?: { insertions: number; deletions: number };
   draftId?: DraftId;
+  projection?: unknown;
 }) {
+  state.projection = input.projection ?? null;
   state.configLoaded = input.configLoaded ?? true;
   if (state.configAtom === null) {
     state.configAtom = Atom.make<unknown>(undefined);
@@ -298,6 +316,7 @@ function Panel({
   forceNewWorktree = false,
   onMachines = false,
   withScripts = false,
+  cardHeight = placement.height,
 }: {
   fixture: ReturnType<typeof setup>;
   draftId?: DraftId;
@@ -309,7 +328,10 @@ function Panel({
   forceNewWorktree?: boolean;
   onMachines?: boolean;
   withScripts?: boolean;
+  /** The room the chat canvas leaves the card; a short window drops it below full density. */
+  cardHeight?: number;
 }) {
+  const cardPlacement = { ...placement, height: cardHeight };
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
   return (
@@ -322,8 +344,8 @@ function Panel({
           previewKey: null,
           measureDetailsCard: noop,
           detailsCardTopInset: 0,
-          preferredDetailsCard: placement,
-          detailsCardPlacement: placement,
+          preferredDetailsCard: cardPlacement,
+          detailsCardPlacement: cardPlacement,
         }}
       >
         <ThreadDetailsPanel
@@ -469,4 +491,150 @@ it("lists a linked issue when the project root is not a repository", async () =>
   await expect
     .element(page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }))
     .toBeInTheDocument();
+});
+
+// The «Farm» thread of 2026-12-22 (statev2, trimmed): the parent's run is over and it waits on two
+// delegate_task children, one of them resumed by a follow-up, so two records share its child.
+// A fixed clock: rows show how long each agent has run.
+const FARM_NOW = Date.parse("2026-12-22T11:26:00.000Z");
+
+function farmProjection() {
+  const at = (minutesAgo: number) => new Date(FARM_NOW - minutesAgo * 60_000).toISOString();
+  const child = (suffix: string) => ({
+    subagentId: `node:delegated-task:command%3Amcp%3Adelegate-task%3A${suffix}`,
+    childThreadId: `thread:delegated-task:command%3Amcp%3Adelegate-task%3A${suffix}`,
+  });
+  const coords = child("1b4f");
+  const mac = child("95e7");
+  const macFollowUp = "node:delegated-task:command%3Amcp%3Athread-send%3A4212";
+  const record = (id: string, childThreadId: string, title: string, extra: object) => ({
+    id,
+    title,
+    prompt: title,
+    model: null,
+    status: "running",
+    result: null,
+    startedAt: at(30),
+    completedAt: null,
+    updatedAt: at(0),
+    childThreadId,
+    nativeTaskRef: null,
+    origin: "app_owned",
+    ...extra,
+  });
+  const item = (subagentId: string, childThreadId: string, runId: string, extra: object) => ({
+    id: `${subagentId}:item`,
+    type: "subagent",
+    status: "running",
+    title: null,
+    runId,
+    origin: "app_owned",
+    subagentId,
+    childThreadId,
+    nativeItemRef: null,
+    startedAt: at(30),
+    ...extra,
+  });
+  return {
+    thread: { activeProviderThreadId: "provider-thread:parent" },
+    runs: [
+      { id: "run:168", ordinal: 168, status: "completed" },
+      { id: "run:170", ordinal: 170, status: "completed" },
+      { id: "run:173", ordinal: 173, status: "completed" },
+      { id: "run:175", ordinal: 175, status: "completed" },
+    ],
+    subagents: [
+      record(mac.subagentId, mac.childThreadId, "Mac: passar tudo para Apple Silicon", {
+        status: "interrupted",
+        startedAt: at(9),
+        completedAt: at(7),
+      }),
+      record(macFollowUp, mac.childThreadId, "Mac: passar tudo para Apple Silicon", {
+        startedAt: at(40),
+      }),
+      record(
+        coords.subagentId,
+        coords.childThreadId,
+        "Coordenadas no nome da aldeia: corrigir em todo o lado",
+        { startedAt: at(21) },
+      ),
+    ],
+    providerThreads: [{ id: "provider-thread:parent", pendingBackgroundTasks: [] }],
+    turnItems: [
+      item(mac.subagentId, mac.childThreadId, "run:168", { status: "interrupted" }),
+      item(macFollowUp, mac.childThreadId, "run:170", {}),
+      item(coords.subagentId, coords.childThreadId, "run:173", {}),
+    ],
+    messages: [],
+    coordsChild: coords.childThreadId,
+  };
+}
+
+const CARD_HEIGHT = Number(import.meta.env.VITE_CARD_HEIGHT ?? 260);
+
+it("lists each live subagent once when the card is too short for full density", async () => {
+  // Real styles, so the card measures its density as the app does; this test runs last.
+  await import("~/index.css");
+  document.documentElement.classList.add("dark");
+  await page.viewport(1200, 800);
+  state.nowMs = FARM_NOW;
+  onTestFinished(() => {
+    state.nowMs = null;
+  });
+  const projection = farmProjection();
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: {
+      currentBranch: "main",
+      refs: [{ name: "main", current: true, isDefault: true, worktreePath: "/work/repo" }],
+    },
+    workingTree: { insertions: 86, deletions: 31 },
+    issues: [
+      decodeIssueLink({
+        tracker: "jira",
+        host: "example.atlassian.net",
+        scope: "PROJ",
+        key: "PROJ-14",
+        projectId: "project",
+        url: "https://example.atlassian.net/browse/PROJ-14",
+        source: "agent",
+        linkedAt: "2026-12-22T00:00:00.000Z",
+        displayKey: "PROJ-14",
+        title: "Farm sem limite de 200 alvos",
+      }),
+    ],
+    projection,
+  });
+
+  await using _screen = await render(
+    <Panel fixture={fixture} isGitRepo onMachines withScripts cardHeight={CARD_HEIGHT} />,
+  );
+
+  const list = page.getByRole("list", { name: "Atividades em fundo" });
+  await expect.element(list).toBeVisible();
+  const density = () =>
+    document.querySelector("[data-thread-details-panel]")?.getAttribute("data-density");
+  await expect.poll(density).toBe("compact");
+  await expect.element(page.getByText("Em fundo (2)")).toBeVisible();
+  const rows = list.element().querySelectorAll("[data-background-activity-row]");
+  expect(
+    [...rows].map((row) => [row.textContent?.includes("Mac"), row.getAttribute("data-state")]),
+  ).toEqual([
+    [false, "running"],
+    [true, "running"],
+  ]);
+  expect(rows[0]?.textContent).toContain("21m");
+
+  const shot = import.meta.env.VITE_SUBAGENTES_SHOT;
+  if (typeof shot === "string" && shot.length > 0) {
+    rows[1]?.scrollIntoView({ block: "end" });
+    await page.screenshot({
+      path: shot,
+      element: document.querySelector("[data-thread-details-card]") as HTMLElement,
+    });
+  }
+
+  await page.getByText("Coordenadas no nome da aldeia: corrigir em todo o lado").click();
+  expect(JSON.stringify(useRightPanelStore.getState())).toContain(projection.coordsChild);
 });

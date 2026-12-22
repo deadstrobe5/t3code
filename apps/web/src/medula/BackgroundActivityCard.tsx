@@ -2,9 +2,13 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { BotIcon, ChevronDownIcon, EyeIcon, SquareTerminalIcon, TimerIcon } from "lucide-react";
 import { useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 
 import { cn } from "~/lib/utils";
 import { useNowSecond } from "../hooks/useNowSecond";
+import { useSideThreadTrigger } from "../hooks/useSideThreadTrigger";
+import { openSideThread } from "../lib/sideChatPane";
+import { buildThreadRouteParams } from "../threadRoutes";
 import { useThreadProjection } from "../state/entities";
 import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection";
 import {
@@ -100,52 +104,78 @@ function ChildEvents(props: {
   return <EventList events={events.length > 0 ? events : props.fallback} now={props.now} />;
 }
 
+/** Click handlers that open a child thread, as the lineage rows do; `{}` when it cannot open. */
+type OpenChildProps = (childThreadId: ThreadId) => Record<string, unknown>;
+
 export function BackgroundActivityRow(props: {
   readonly item: BackgroundActivityItem;
   readonly now: number;
   readonly environmentId?: EnvironmentId | undefined;
   readonly defaultExpanded?: boolean;
+  readonly openChildProps?: OpenChildProps | undefined;
 }) {
   const { item, now } = props;
   const [expanded, setExpanded] = useState(props.defaultExpanded ?? false);
   const Icon = KIND_ICON[item.kind];
   const model = shortModel(item.model);
   const age = item.startedAt === null ? null : formatAge((item.finishedAt ?? now) - item.startedAt);
+  const childOpen =
+    item.childThreadId === null || props.openChildProps === undefined
+      ? null
+      : props.openChildProps(item.childThreadId);
+  // Opens the subagent's thread where it can; otherwise the row shows its last steps.
+  const openProps = childOpen === null || Object.keys(childOpen).length === 0 ? null : childOpen;
   return (
     <li data-background-activity-row data-state={item.state} data-kind={item.kind}>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-        className="flex w-full min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-black/[0.035] dark:hover:bg-white/[0.08]"
-      >
-        <span className="flex w-full min-w-0 items-center gap-2">
-          <span
-            aria-label={STATE_LABEL[item.state]}
-            className={cn("size-2 shrink-0 rounded-full", STATE_DOT[item.state])}
-          />
-          <Icon
-            aria-label={KIND_LABEL[item.kind]}
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate text-sm font-medium",
-              item.state === "done" || item.state === "stopped"
-                ? "text-muted-foreground"
-                : "text-foreground/85",
+      <div className="flex w-full min-w-0 items-start rounded-lg hover:bg-black/[0.035] dark:hover:bg-white/[0.08]">
+        <button
+          type="button"
+          {...(openProps === null
+            ? { "aria-expanded": expanded, onClick: () => setExpanded(!expanded) }
+            : openProps)}
+          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 py-1.5 ps-2.5 text-left"
+        >
+          <span className="flex w-full min-w-0 items-center gap-2">
+            <span
+              aria-label={STATE_LABEL[item.state]}
+              className={cn("size-2 shrink-0 rounded-full", STATE_DOT[item.state])}
+            />
+            <Icon
+              aria-label={KIND_LABEL[item.kind]}
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-sm font-medium",
+                item.state === "done" || item.state === "stopped"
+                  ? "text-muted-foreground"
+                  : "text-foreground/85",
+              )}
+            >
+              {item.label}
+            </span>
+            {model === null ? null : (
+              <span className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground">
+                {model}
+              </span>
             )}
-          >
-            {item.label}
+            {age === null ? null : (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{age}</span>
+            )}
           </span>
-          {model === null ? null : (
-            <span className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground">
-              {model}
+          {item.lastStep === null ? null : (
+            <span className="block w-full truncate ps-8 text-xs text-muted-foreground">
+              {item.lastStep}
             </span>
           )}
-          {age === null ? null : (
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{age}</span>
-          )}
+        </button>
+        <button
+          type="button"
+          aria-label={item.label}
+          {...(openProps === null ? { tabIndex: -1 } : { "aria-expanded": expanded })}
+          onClick={() => setExpanded(!expanded)}
+          className="flex shrink-0 cursor-pointer items-center py-2 ps-2 pe-2.5"
+        >
           <ChevronDownIcon
             aria-hidden
             className={cn(
@@ -153,13 +183,8 @@ export function BackgroundActivityRow(props: {
               !expanded && "-rotate-90",
             )}
           />
-        </span>
-        {item.lastStep === null ? null : (
-          <span className="block w-full truncate ps-8 text-xs text-muted-foreground">
-            {item.lastStep}
-          </span>
-        )}
-      </button>
+        </button>
+      </div>
       {expanded ? (
         <div className="ps-10 pe-2.5 pb-1.5">
           {item.childThreadId !== null && props.environmentId !== undefined ? (
@@ -183,6 +208,7 @@ export function BackgroundActivityList(props: {
   readonly items: ReadonlyArray<BackgroundActivityItem>;
   readonly now: number;
   readonly environmentId?: EnvironmentId | undefined;
+  readonly openChildProps?: OpenChildProps | undefined;
 }) {
   if (props.items.length === 0) return null;
   const live = countLive(props.items);
@@ -194,6 +220,7 @@ export function BackgroundActivityList(props: {
     >
       <ul
         aria-label="Atividades em fundo"
+        data-background-activity-list
         className="m-0 max-h-104 list-none overflow-y-auto overscroll-contain p-0"
       >
         {props.items.map((item) => (
@@ -202,6 +229,7 @@ export function BackgroundActivityList(props: {
             item={item}
             now={props.now}
             environmentId={props.environmentId}
+            openChildProps={props.openChildProps}
           />
         ))}
       </ul>
@@ -216,10 +244,27 @@ export function BackgroundActivityCard(props: {
   const projection =
     useThreadProjection(scopeThreadRef(props.environmentId, props.threadId))?.projection ?? null;
   const now = useNowSecond();
+  const navigate = useNavigate();
+  const trigger = useSideThreadTrigger();
   if (projection === null) return null;
+  const parentRef = scopeThreadRef(props.environmentId, props.threadId);
+  const openChildProps = (childThreadId: ThreadId) =>
+    trigger((intent) =>
+      openSideThread({
+        threadRef: scopeThreadRef(props.environmentId, childThreadId),
+        panelRef: parentRef,
+        intent,
+        navigate: (threadRef) =>
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(threadRef),
+          }),
+      }),
+    );
   const items = deriveBackgroundActivity(
     {
       activeProviderThreadId: projection.thread.activeProviderThreadId,
+      runs: projection.runs,
       subagents: projection.subagents,
       providerThreads: projection.providerThreads,
       turnItems: projection.turnItems as never,
@@ -228,5 +273,12 @@ export function BackgroundActivityCard(props: {
     now,
     firstSeenAt,
   );
-  return <BackgroundActivityList items={items} now={now} environmentId={props.environmentId} />;
+  return (
+    <BackgroundActivityList
+      items={items}
+      now={now}
+      environmentId={props.environmentId}
+      openChildProps={openChildProps}
+    />
+  );
 }

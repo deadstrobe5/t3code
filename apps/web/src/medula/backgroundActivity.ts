@@ -4,6 +4,10 @@
 
 import type { ThreadId } from "@t3tools/contracts";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import {
+  deriveRunningSubagents,
+  type PendingBackgroundWorkTurnItem,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
 export type BackgroundActivityKind = "subagent" | "command" | "monitor" | "task";
@@ -74,6 +78,10 @@ interface TurnItemLike {
   readonly type: string;
   readonly status: string;
   readonly title: string | null;
+  readonly prompt?: string | undefined;
+  readonly progress?: string | undefined;
+  readonly childThreadId?: ThreadId | null;
+  readonly subagentId?: string;
   readonly startedAt: Instant;
   readonly completedAt?: Instant;
   readonly updatedAt?: Instant;
@@ -96,8 +104,16 @@ interface MessageLike {
     | undefined;
 }
 
+interface RunLike {
+  readonly id: string;
+  readonly ordinal: number;
+  readonly status: string;
+}
+
 export interface BackgroundActivityInput {
   readonly activeProviderThreadId?: string | null;
+  /** Rolled-back runs drop their agents, as in the sidebar count. */
+  readonly runs?: ReadonlyArray<RunLike>;
   readonly subagents: ReadonlyArray<SubagentLike>;
   readonly providerThreads: ReadonlyArray<ProviderThreadLike>;
   readonly turnItems: ReadonlyArray<TurnItemLike>;
@@ -306,6 +322,30 @@ const KIND_ORDER: Record<BackgroundActivityKind, number> = {
   task: 3,
 };
 
+function latestRunOf(runs: ReadonlyArray<RunLike> | undefined): RunLike | null {
+  let latest: RunLike | null = null;
+  for (const run of runs ?? []) if (latest === null || run.ordinal > latest.ordinal) latest = run;
+  return latest;
+}
+
+/** The subagent record behind a live agent, preferring a live one when follow-ups share a child. */
+function subagentRecordFor(
+  subagents: ReadonlyArray<SubagentLike>,
+  taskId: string,
+  childKey: string | null,
+  item: { readonly subagentId?: string } | null,
+): SubagentLike | null {
+  const matches = subagents.filter(
+    (agent) =>
+      agent.id === item?.subagentId ||
+      agent.nativeTaskRef?.nativeId === taskId ||
+      (childKey !== null && agent.childThreadId === childKey),
+  );
+  return (
+    matches.findLast((agent) => isLiveState(subagentState(agent.status))) ?? matches.at(-1) ?? null
+  );
+}
+
 /**
  * The thread's background work, live first. `firstSeenAt` gives a start time to roster tasks
  * whose launching tool call is outside the loaded projection (e.g. a child subagent's shell).
@@ -318,22 +358,74 @@ export function deriveBackgroundActivity(
   const items: Array<BackgroundActivityItem> = [];
   const subagentTaskIds = new Set<string>();
 
+  // Live agents come from the rule behind the sidebar count and the footer, one per child thread.
+  const listedKeys = new Set<string>();
+  for (const agent of deriveRunningSubagents({
+    latestRun: latestRunOf(input.runs) as never,
+    providerThreads: input.providerThreads as never,
+    turnItems: input.turnItems as unknown as ReadonlyArray<PendingBackgroundWorkTurnItem>,
+    activeProviderThreadId: input.activeProviderThreadId ?? null,
+    ...(input.runs === undefined ? {} : { runs: input.runs as never }),
+  })) {
+    const item = agent.item as (TurnItemLike & PendingBackgroundWorkTurnItem) | null;
+    const record = subagentRecordFor(input.subagents, agent.taskId, agent.childKey, item);
+    subagentTaskIds.add(agent.taskId);
+    listedKeys.add(agent.childKey ?? agent.taskId);
+    if (record !== null) listedKeys.add(record.childThreadId ?? record.id);
+    const recordState = record === null ? null : subagentState(record.status);
+    const state =
+      recordState !== null && isLiveState(recordState)
+        ? recordState
+        : item !== null && isLiveState(subagentState(item.status))
+          ? subagentState(item.status)
+          : "running";
+    const title =
+      oneLine(record?.title) ??
+      oneLine(item?.title) ??
+      oneLine(agent.task?.description, 80) ??
+      oneLine(record?.prompt ?? item?.prompt, 80) ??
+      "Subagente";
+    const lastStep = oneLine(record?.progress ?? item?.progress);
+    items.push({
+      id: `subagent:${agent.childKey ?? agent.taskId}`,
+      kind: "subagent",
+      label: formatSubagentDisplayTitle(title),
+      model: record?.modelSelection?.model ?? record?.model ?? null,
+      startedAt:
+        toMillis(record?.startedAt) ?? toMillis(item?.startedAt) ?? firstSeenAt(agent.taskId),
+      finishedAt: null,
+      state,
+      lastStep,
+      events:
+        lastStep === null
+          ? []
+          : [{ at: toMillis(record?.updatedAt) ?? toMillis(item?.updatedAt), text: lastStep }],
+      childThreadId:
+        record?.childThreadId ??
+        item?.childThreadId ??
+        (agent.task?.kind === "subagent" ? agent.task.childThreadId : undefined) ??
+        null,
+    });
+  }
+
+  // Finished agents stay a while so their outcome can be read; a follow-up keeps one row per child.
+  const finished = new Map<string, BackgroundActivityItem>();
   for (const agent of input.subagents) {
     const nativeId = agent.nativeTaskRef?.nativeId;
     if (typeof nativeId === "string") subagentTaskIds.add(nativeId);
+    subagentTaskIds.add(agent.id);
     const state = subagentState(agent.status);
-    const finishedAt = isLiveState(state)
-      ? null
-      : (toMillis(agent.completedAt) ?? toMillis(agent.updatedAt));
-    if (!isLiveState(state) && (finishedAt === null || now - finishedAt > RECENTLY_FINISHED_MS)) {
-      continue;
-    }
+    if (isLiveState(state)) continue;
+    const key = agent.childThreadId ?? agent.id;
+    if (listedKeys.has(key)) continue;
+    const finishedAt = toMillis(agent.completedAt) ?? toMillis(agent.updatedAt);
+    if (finishedAt === null || now - finishedAt > RECENTLY_FINISHED_MS) continue;
+    const previous = finished.get(key);
+    if (previous !== undefined && (previous.finishedAt ?? 0) >= finishedAt) continue;
     const title = oneLine(agent.title) ?? oneLine(agent.prompt, 80) ?? "Subagente";
-    const lastStep = isLiveState(state)
-      ? oneLine(agent.progress)
-      : (oneLine(agent.result) ?? oneLine(agent.progress));
-    items.push({
-      id: `subagent:${agent.id}`,
+    const lastStep = oneLine(agent.result) ?? oneLine(agent.progress);
+    finished.set(key, {
+      id: `subagent:${key}`,
       kind: "subagent",
       label: formatSubagentDisplayTitle(title),
       model: agent.modelSelection?.model ?? agent.model ?? null,
@@ -345,11 +437,13 @@ export function deriveBackgroundActivity(
       childThreadId: agent.childThreadId,
     });
   }
+  items.push(...finished.values());
 
   const roster = activeRoster(input);
   const rosterIds = new Set(roster.map((task) => task.taskId));
   for (const task of roster) {
-    if (task.kind === "subagent" && subagentTaskIds.has(task.taskId)) continue;
+    // Subagents in the roster are listed above with the live agents.
+    if (task.kind === "subagent") continue;
     const label = oneLine(task.description, 160);
     const trace = traceTask(task.taskId, label, input);
     const events = newestFirst(trace.events);

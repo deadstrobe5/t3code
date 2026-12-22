@@ -330,28 +330,24 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 threadId={props.threadId}
               />
             ) : null,
-          relationships:
-            density === "full" && !props.draftId ? (
-              visible.lineage || visible.sideChats ? (
-                <ThreadRelationshipsPanel
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  showLineage={visible.lineage}
-                  showSideChats={visible.sideChats}
-                  beforePrevious={
-                    <BackgroundActivityCard
-                      environmentId={props.environmentId}
-                      threadId={props.threadId}
-                    />
-                  }
-                />
-              ) : (
+          // Live subagents show at every density; lineage and side chats need the full card.
+          relationships: props.draftId ? null : density === "full" &&
+            (visible.lineage || visible.sideChats) ? (
+            <ThreadRelationshipsPanel
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              showLineage={visible.lineage}
+              showSideChats={visible.sideChats}
+              beforePrevious={
                 <BackgroundActivityCard
                   environmentId={props.environmentId}
                   threadId={props.threadId}
                 />
-              )
-            ) : null,
+              }
+            />
+          ) : (
+            <BackgroundActivityCard environmentId={props.environmentId} threadId={props.threadId} />
+          ),
           tasks:
             visible.tasks && props.taskList ? (
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
